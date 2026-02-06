@@ -1,0 +1,359 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Richmond Grocery</title>
+  <style>
+    body { font-family: system-ui, Arial; margin: 0; background:#f6f7f9; }
+    header { padding: 14px 16px; background:#111827; color:white; position: sticky; top:0; }
+    .wrap { padding: 14px 16px; max-width: 900px; margin: 0 auto; }
+    .tabs { display:flex; gap:8px; flex-wrap: wrap; margin: 10px 0 14px; }
+    .tab { padding:10px 12px; border-radius: 999px; border:1px solid #d1d5db; background:white; cursor:pointer; }
+    .tab.active { background:#111827; color:white; border-color:#111827; }
+    .card { background:white; border:1px solid #e5e7eb; border-radius:16px; padding:12px; margin: 10px 0; }
+    input, select, button { padding:10px; border-radius:10px; border:1px solid #d1d5db; font-size: 16px; }
+    button { background:#111827; color:white; border-color:#111827; cursor:pointer; }
+    .row { display:flex; gap:10px; flex-wrap: wrap; align-items: center; }
+    .row > * { flex: 1; min-width: 160px; }
+    small { color:#6b7280; }
+    .muted { color:#6b7280; }
+    .pill { padding:6px 10px; border-radius:999px; background:#eef2ff; display:inline-block; }
+  </style>
+</head>
+<body>
+<header>
+  <div><strong>Richmond Grocery</strong> <span class="pill">Family price tracker</span></div>
+  <small>Stores: Aldi · Kroger · Lidl · Walmart · BJ’s (editable)</small>
+</header>
+
+<div class="wrap">
+  <div class="tabs" id="tabs"></div>
+  <div id="view"></div>
+</div>
+
+<script>
+const API = (p) => `/api${p}`;
+const state = { tab: "Stores", stores: [], products: [], lists: [] };
+
+const tabs = ["Stores","Products","Prices","Lists","Compare"];
+const $tabs = document.getElementById("tabs");
+const $view = document.getElementById("view");
+
+function el(html){ const d=document.createElement("div"); d.innerHTML=html.trim(); return d.firstChild; }
+
+function setTab(t){ state.tab=t; render(); }
+
+async function loadAll(){
+  state.stores = await (await fetch(API("/stores"))).json();
+  state.products = await (await fetch(API("/products"))).json();
+  state.lists = await (await fetch(API("/lists"))).json();
+}
+
+function renderTabs(){
+  $tabs.innerHTML = "";
+  tabs.forEach(t=>{
+    const b = el(`<button class="tab ${state.tab===t?"active":""}">${t}</button>`);
+    b.onclick = ()=>setTab(t);
+    $tabs.appendChild(b);
+  });
+}
+
+function money(v){ return `$${Number(v).toFixed(2)}`; }
+
+async function renderStores(){
+  const c = el(`<div>
+    <div class="card">
+      <div class="row">
+        <input id="s_name" placeholder="Store name (e.g., Kroger - Willow Lawn)" />
+        <input id="s_addr" placeholder="Address or notes (Richmond, VA)" />
+        <button id="s_add">Add store</button>
+      </div>
+      <small class="muted">Tip: add specific locations as separate stores if you want.</small>
+    </div>
+    <div id="s_list"></div>
+  </div>`);
+  c.querySelector("#s_add").onclick = async ()=>{
+    const name = c.querySelector("#s_name").value.trim();
+    const address = c.querySelector("#s_addr").value.trim();
+    if(!name) return alert("Store name required");
+    await fetch(API("/stores"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,address,enabled:1})});
+    await loadAll(); render();
+  };
+
+  const list = c.querySelector("#s_list");
+  state.stores.forEach(s=>{
+    const row = el(`<div class="card">
+      <div class="row">
+        <div>
+          <div><strong>${s.name}</strong></div>
+          <small>${s.address || ""}</small>
+        </div>
+        <label class="row" style="justify-content:flex-end; gap:8px; min-width:220px;">
+          <span class="muted">Enabled</span>
+          <input type="checkbox" ${s.enabled ? "checked":""} />
+        </label>
+      </div>
+    </div>`);
+    row.querySelector("input").onchange = async (e)=>{
+      await fetch(API(`/stores/${s.id}`),{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:e.target.checked?1:0})});
+      await loadAll(); render();
+    };
+    list.appendChild(row);
+  });
+  return c;
+}
+
+async function renderProducts(){
+  const c = el(`<div>
+    <div class="card">
+      <div class="row">
+        <input id="p_name" placeholder="Product name (e.g., Eggs)" />
+        <input id="p_cat" placeholder="Category (e.g., Dairy)" />
+        <select id="p_unit">
+          <option value="each">each</option>
+          <option value="lb">lb</option>
+          <option value="oz">oz</option>
+        </select>
+        <button id="p_add">Add product</button>
+      </div>
+    </div>
+    <div id="p_list"></div>
+  </div>`);
+  c.querySelector("#p_add").onclick = async ()=>{
+    const name = c.querySelector("#p_name").value.trim();
+    const category = c.querySelector("#p_cat").value.trim();
+    const unit = c.querySelector("#p_unit").value;
+    if(!name) return alert("Product name required");
+    await fetch(API("/products"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,category,unit})});
+    await loadAll(); render();
+  };
+
+  const list = c.querySelector("#p_list");
+  state.products.forEach(p=>{
+    list.appendChild(el(`<div class="card"><strong>${p.name}</strong> <span class="muted">(${p.unit})</span> <small class="muted">${p.category||""}</small></div>`));
+  });
+  return c;
+}
+
+async function renderPrices(){
+  const enabledStores = state.stores.filter(s=>s.enabled);
+  const c = el(`<div>
+    <div class="card">
+      <div class="row">
+        <select id="store"></select>
+        <select id="product"></select>
+        <input id="price" placeholder="Price (e.g., 3.49)" inputmode="decimal" />
+        <input id="date" type="date" />
+        <button id="add">Add price</button>
+      </div>
+      <small class="muted">Quick-entry: keep the same store selected and add multiple product prices.</small>
+    </div>
+    <div class="card" id="latest"><small class="muted">Latest prices will show here once you’ve added some.</small></div>
+  </div>`);
+
+  const $store = c.querySelector("#store");
+  enabledStores.forEach(s=>$store.appendChild(el(`<option value="${s.id}">${s.name}</option>`)));
+
+  const $product = c.querySelector("#product");
+  state.products.forEach(p=>$product.appendChild(el(`<option value="${p.id}">${p.name}</option>`)));
+
+  c.querySelector("#date").value = new Date().toISOString().slice(0,10);
+
+  c.querySelector("#add").onclick = async ()=>{
+    if(!enabledStores.length) return alert("Enable at least one store.");
+    if(!state.products.length) return alert("Add at least one product first.");
+    const storeId = Number($store.value);
+    const productId = Number($product.value);
+    const price = Number(c.querySelector("#price").value);
+    const dateIso = c.querySelector("#date").value;
+    if(!price || price <= 0) return alert("Enter a valid price");
+    await fetch(API("/prices"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({storeId,productId,price,dateIso})});
+    c.querySelector("#price").value = "";
+    await showLatest(c);
+  };
+
+  await showLatest(c);
+  return c;
+}
+
+async function showLatest(root){
+  const latest = await (await fetch(API("/prices/latest"))).json();
+  const map = new Map(latest.map(x=>[`${x.storeId}:${x.productId}`, x.price]));
+  const enabledStores = state.stores.filter(s=>s.enabled);
+  const box = root.querySelector("#latest");
+  box.innerHTML = `<strong>Latest prices (enabled stores)</strong><div class="muted"><small>Only shows products that have at least one price entered.</small></div>`;
+  enabledStores.forEach(s=>{
+    const lines = [];
+    state.products.forEach(p=>{
+      const k = `${s.id}:${p.id}`;
+      if(map.has(k)) lines.push(`${p.name}: ${money(map.get(k))}`);
+    });
+    if(lines.length){
+      box.appendChild(el(`<div class="card"><strong>${s.name}</strong><div>${lines.map(l=>`<div>${l}</div>`).join("")}</div></div>`));
+    }
+  });
+}
+
+async function renderLists(){
+  const c = el(`<div>
+    <div class="card">
+      <div class="row">
+        <input id="lname" placeholder="New list name (e.g., Weekly Groceries)" />
+        <button id="ladd">Create list</button>
+      </div>
+    </div>
+    <div id="llist"></div>
+    <div id="ldetail"></div>
+  </div>`);
+
+  c.querySelector("#ladd").onclick = async ()=>{
+    const name = c.querySelector("#lname").value.trim();
+    if(!name) return alert("List name required");
+    await fetch(API("/lists"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name})});
+    await loadAll(); render();
+  };
+
+  const llist = c.querySelector("#llist");
+  state.lists.forEach(l=>{
+    const row = el(`<div class="card">
+      <div class="row">
+        <div><strong>${l.name}</strong><div><small class="muted">${new Date(l.created_at).toLocaleString()}</small></div></div>
+        <button>Open</button>
+      </div>
+    </div>`);
+    row.querySelector("button").onclick = ()=>openList(c, l.id);
+    llist.appendChild(row);
+  });
+
+  if(state.lists[0]) await openList(c, state.lists[0].id);
+  return c;
+}
+
+async function openList(root, listId){
+  const detail = root.querySelector("#ldetail");
+  const data = await (await fetch(API(`/lists/${listId}`))).json();
+  const list = data.list, items = data.items;
+
+  const c = el(`<div class="card">
+    <div class="row">
+      <div style="flex:2">
+        <h3 style="margin:0">${list.name}</h3>
+        <small class="muted">Add items, then check the optimization results below.</small>
+      </div>
+      <select id="prod"></select>
+      <input id="qty" value="1" inputmode="decimal" />
+      <button id="add">Add</button>
+    </div>
+    <div id="items"></div>
+    <div id="opt" class="card"></div>
+  </div>`);
+
+  const $prod = c.querySelector("#prod");
+  state.products.forEach(p=>$prod.appendChild(el(`<option value="${p.id}">${p.name}</option>`)));
+
+  c.querySelector("#add").onclick = async ()=>{
+    if(!state.products.length) return alert("Add products first.");
+    const productId = Number($prod.value);
+    const quantity = Number(c.querySelector("#qty").value || 1);
+    await fetch(API(`/lists/${listId}/items`),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({productId,quantity})});
+    await loadAll();
+    await openList(root, listId);
+  };
+
+  const itemsBox = c.querySelector("#items");
+  if(!items.length){
+    itemsBox.innerHTML = `<div class="muted">No items yet.</div>`;
+  } else {
+    items.forEach(it=>{
+      const row = el(`<div class="card">
+        <div class="row">
+          <label style="display:flex; gap:10px; align-items:center; flex:2; min-width:240px;">
+            <input type="checkbox" ${it.checked ? "checked":""} />
+            <div><strong>${it.productName}</strong> <span class="muted">x ${it.quantity}</span></div>
+          </label>
+          <small class="muted">${it.productUnit}</small>
+        </div>
+      </div>`);
+      row.querySelector("input").onchange = async (e)=>{
+        await fetch(API(`/list-items/${it.id}`),{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({checked:e.target.checked?1:0})});
+        await openList(root, listId);
+      };
+      itemsBox.appendChild(row);
+    });
+  }
+
+  // Optimization
+  const opt = c.querySelector("#opt");
+  const o = await (await fetch(API(`/optimize/${listId}`))).json();
+
+  let html = `<strong>Optimization</strong><div class="muted"><small>Uses latest price per store. Only enabled stores count.</small></div>`;
+  if(o.bestSingle){
+    html += `<div class="card"><strong>Cheapest single store:</strong> ${o.bestSingle.storeName} — <strong>${money(o.bestSingle.total)}</strong></div>`;
+  } else {
+    html += `<div class="card"><strong>Cheapest single store:</strong> <span class="muted">Not available (missing prices for some items).</span></div>`;
+  }
+
+  html += `<div class="card"><strong>Split plan total:</strong> <strong>${money(o.splitPlan.total)}</strong></div>`;
+  o.splitPlan.stores.forEach(s=>{
+    html += `<div class="card"><strong>${s.storeName}</strong> — ${money(s.subtotal)}<div class="muted"><small>${s.items.length} items</small></div></div>`;
+  });
+
+  if(o.missingProductIds?.length){
+    html += `<div class="card"><strong>Missing prices for some items.</strong><div class="muted"><small>Add prices for those products at any enabled store.</small></div></div>`;
+  }
+
+  opt.innerHTML = html;
+
+  detail.innerHTML = "";
+  detail.appendChild(c);
+}
+
+async function renderCompare(){
+  const c = el(`<div class="card">
+    <div class="row">
+      <select id="prod"></select>
+      <button id="go">Compare latest prices</button>
+    </div>
+    <div id="out" class="card"></div>
+  </div>`);
+
+  const $prod = c.querySelector("#prod");
+  state.products.forEach(p=>$prod.appendChild(el(`<option value="${p.id}">${p.name}</option>`)));
+
+  c.querySelector("#go").onclick = async ()=>{
+    const latest = await (await fetch(API("/prices/latest"))).json();
+    const productId = Number($prod.value);
+    const enabledStores = state.stores.filter(s=>s.enabled);
+    const out = c.querySelector("#out");
+    out.innerHTML = `<strong>Latest prices</strong>`;
+    let any=false;
+    enabledStores.forEach(s=>{
+      const row = latest.find(x=>x.storeId===s.id && x.productId===productId);
+      if(row){ any=true; out.appendChild(el(`<div>${s.name}: <strong>${money(row.price)}</strong></div>`)); }
+    });
+    if(!any) out.appendChild(el(`<div class="muted">No prices yet for that product.</div>`));
+  };
+
+  return c;
+}
+
+async function render(){
+  renderTabs();
+  $view.innerHTML = "";
+  let node = null;
+  if(state.tab==="Stores") node = await renderStores();
+  if(state.tab==="Products") node = await renderProducts();
+  if(state.tab==="Prices") node = await renderPrices();
+  if(state.tab==="Lists") node = await renderLists();
+  if(state.tab==="Compare") node = await renderCompare();
+  $view.appendChild(node);
+}
+
+(async ()=>{
+  await loadAll();
+  render();
+})();
+</script>
+</body>
+</html>
